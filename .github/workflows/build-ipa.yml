@@ -1,0 +1,67 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Reloc/**"
+      - "project.yml"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Check MFi credential files
+        id: mfi
+        shell: bash
+        run: |
+          if [[ -s Reloc/Resources/MFi/certificate.p7b && -s Reloc/Resources/MFi/identity.pk8 ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "MFi credential files are present."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::MFi-v3 credentials are absent. The IPA may compile, but accessory authentication and location injection will not work until valid credentials are supplied locally."
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
+          test -d "$APP_PATH"
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          ditto "$APP_PATH" build/Payload/Reloc.app
+          (cd build && /usr/bin/zip -qry Reloc-unsigned.ipa Payload)
+          test -s build/Reloc-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-unsigned-IPA
+          path: build/Reloc-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
