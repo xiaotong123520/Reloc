@@ -356,7 +356,7 @@ public final class RelocViewModel: ObservableObject {
 
     /// Effective PiP refresh countdown seconds (honoring Auto distant escalation or user override).
     public var effectiveRefreshCountdownSeconds: Int {
-        refreshCountdownPreset.effectiveSeconds(isDistant: isDistantFromRealLocation || isInspectedLocationDistant)
+        refreshCountdownPreset.effectiveSeconds(isDistant: isDistantFromRealLocation || isInspectedLocationDistant, attempt: locationRefreshRetryCount)
     }
 
     public var effectiveRouteTargetDistanceMeters: Double? {
@@ -2873,7 +2873,7 @@ public final class RelocViewModel: ObservableObject {
         keepAlive.beginTransientBackgroundBridge(reason: "Reloc.LocationRefresh")
         isLocationRefreshGuideActive = true
         locationRefreshSawDisabled = false
-        locationRefreshRetryCount = 0
+        locationRefreshRetryCount += 1 // stepped countdown escalates per launch
         lastRestoreAuthStatus = coreLocation.authorizationStatus
         LocationRefreshPresenter.shared.startLocationRefreshGuide(countdownSeconds: countdown, isDistant: distant)
         session?.triggerFastBurst(seconds: max(60.0, Double(countdown) + 40.0))

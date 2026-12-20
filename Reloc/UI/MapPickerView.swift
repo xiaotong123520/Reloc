@@ -2463,6 +2463,19 @@ struct MapPickerView: View {
     }
 
     private func parseCoordinateInput(_ input: String) -> (lat: Double, lon: Double, alt: Double?)? {
+        // Shared map links (Apple/Google/Amap/Baidu) pasted into search.
+        if let link = MapLinkParser.parse(input) {
+            switch link.system {
+            case .wgs84: return (link.lat, link.lon, nil)
+            case .gcj02:
+                let w = CoordinateTransform.gcj02ToWGS84(lat: link.lat, lon: link.lon)
+                return (w.latitude, w.longitude, nil)
+            case .bd09:
+                let g = MapLinkParser.bd09ToGCJ02(lat: link.lat, lon: link.lon)
+                let w = CoordinateTransform.gcj02ToWGS84(lat: g.lat, lon: g.lon)
+                return (w.latitude, w.longitude, nil)
+            }
+        }
         var raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.lowercased().hasPrefix("geo:") { raw = String(raw.dropFirst(4)) }
         if let open = raw.lastIndex(of: "("), raw.hasSuffix(")") {

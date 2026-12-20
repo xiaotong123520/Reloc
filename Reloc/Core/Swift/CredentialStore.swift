@@ -90,10 +90,13 @@ public enum RefreshCountdownPreset: Int, CaseIterable, Codable, Identifiable, Se
         }
     }
 
-    public func effectiveSeconds(isDistant: Bool) -> Int {
+    /// Stepped auto countdown (idea from hankinsus/MFi-v3 fork): short first
+    /// try, longer on each retry, instead of always waiting the maximum.
+    public func effectiveSeconds(isDistant: Bool, attempt: Int = 0) -> Int {
         switch self {
         case .auto:
-            return isDistant ? 18 : 7
+            let steps = isDistant ? [6, 10, 15, 18, 18] : [3, 6, 10, 15, 18]
+            return steps[min(max(attempt, 0), steps.count - 1)]
         case .sec7, .sec15, .sec30:
             return rawValue
         }
