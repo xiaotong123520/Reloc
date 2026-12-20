@@ -1398,7 +1398,7 @@ struct MapPickerView: View {
         let cardInner = VStack(alignment: .leading, spacing: 10) {
             sheetGrabber
             if viewModel.plannedRoutePoints.count >= 2 {
-                ElevationProfileView(points: viewModel.plannedRoutePoints)
+                ElevationProfileView(points: viewModel.plannedRoutePoints).equatable()
             }
 
             // Header: Route title, stats & quick edit buttons
@@ -2805,11 +2805,11 @@ private final class LocationSearchCompleter: NSObject, ObservableObject, MKLocal
         completerRespondedForActiveQuery = false
 
         debounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled, let self, self.activeQuery == query else { return }
             self.completer.region = region
             self.completer.queryFragment = query
-            self.scheduleFallbackSearch(for: query, region: region, delayNanoseconds: 420_000_000)
+            self.scheduleFallbackSearch(for: query, region: region, delayNanoseconds: 650_000_000)
         }
     }
 
@@ -2885,9 +2885,12 @@ private final class LocationSearchCompleter: NSObject, ObservableObject, MKLocal
     }
 
     private func runNominatimFallback(query: String, region: MKCoordinateRegion) {
+        // Live-typing fallback: 1-char queries are too broad for global
+        // geocoders and only burn network/CPU on every keystroke.
+        guard query.count >= 2 else { return }
         nominatimFallbackTask?.cancel()
         nominatimFallbackTask = Task { [weak self] in
-            let osmResults = await GlobalPlaceSearch.search(query: query, region: region, limit: 6)
+            let osmResults = await GlobalPlaceSearch.search(query: query, region: region, limit: 6, concurrent: false)
             guard !Task.isCancelled, let self, self.activeQuery == query else { return }
             guard !(self.completerRespondedForActiveQuery && !self.suggestions.isEmpty) else { return }
             if !osmResults.isEmpty {
@@ -3443,6 +3446,17 @@ private struct InteractiveMKMapView: UIViewRepresentable {
             return "\(polyline.count):\(hash)"
         }
 
+        static func decimated(_ coords: [CLLocationCoordinate2D], maxPoints: Int) -> [CLLocationCoordinate2D] {
+            guard coords.count > maxPoints, maxPoints >= 2 else { return coords }
+            let strideStep = Double(coords.count - 1) / Double(maxPoints - 1)
+            var out: [CLLocationCoordinate2D] = []
+            out.reserveCapacity(maxPoints)
+            for i in 0..<maxPoints {
+                out.append(coords[min(coords.count - 1, Int((Double(i) * strideStep).rounded()))])
+            }
+            return out
+        }
+
         func syncRoute(
             on mapView: MKMapView,
             polyline: [CLLocationCoordinate2D],
@@ -3458,13 +3472,16 @@ private struct InteractiveMKMapView: UIViewRepresentable {
                     routeOverlay = nil
                 }
                 if polyline.count >= 2 {
-                    let overlay = MKPolyline(coordinates: polyline, count: polyline.count)
+                    // Display-only decimation: MKPolylineRenderer re-tessellates
+                    // every vertex on each camera move; >1500 pts is invisible gain.
+                    let display = Self.decimated(polyline, maxPoints: 1500)
+                    let overlay = MKPolyline(coordinates: display, count: display.count)
                     mapView.addOverlay(overlay, level: .aboveRoads)
                     routeOverlay = overlay
                 }
             }
 
-            let wpSig = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+            let wpSig = Self.polylineSignature(for: waypoints)
             if wpSig != lastWaypointsSignature {
                 lastWaypointsSignature = wpSig
                 if !routeWaypointAnnotations.isEmpty {

@@ -375,17 +375,50 @@ public enum PhotonSearchClient {
     }
 }
 
-/// Runs Nominatim and Photon concurrently and merges the results,
-/// de-duplicating entries that point at (nearly) the same place.
+/// Merges Nominatim and Photon results, de-duplicating entries that point
+/// at (nearly) the same place. Explicit searches query both concurrently;
+/// live-typing fallback (`concurrent: false`) tries Photon first and only
+/// hits Nominatim when Photon is empty, halving request/parse load.
+/// Results are cached briefly so re-typing the same query is free.
 public enum GlobalPlaceSearch {
+    private final class CacheBox: @unchecked Sendable {
+        let lock = NSLock()
+        var entries: [String: (Date, [PlaceSearchResult])] = [:]
+    }
+    private static let cache = CacheBox()
+
     public static func search(
         query: String,
         region: MKCoordinateRegion? = nil,
-        limit: Int = 6
+        limit: Int = 6,
+        concurrent: Bool = true
     ) async -> [PlaceSearchResult] {
-        async let nominatim = NominatimSearchClient.search(query: query, region: region, limit: limit)
-        async let photon = PhotonSearchClient.search(query: query, region: region, limit: limit)
-        let merged = await nominatim + photon
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return [] }
+        let regionKey = region.map {
+            String(format: "%.2f,%.2f", $0.center.latitude, $0.center.longitude)
+        } ?? "-"
+        let cacheKey = "\(trimmed)|\(regionKey)|\(limit)"
+        cache.lock.lock()
+        if let (date, cached) = cache.entries[cacheKey],
+           Date().timeIntervalSince(date) < 120 {
+            cache.lock.unlock()
+            return cached
+        }
+        cache.lock.unlock()
+
+        let merged: [PlaceSearchResult]
+        if concurrent {
+            async let nominatim = NominatimSearchClient.search(query: query, region: region, limit: limit)
+            async let photon = PhotonSearchClient.search(query: query, region: region, limit: limit)
+            merged = await nominatim + photon
+        } else {
+            let photon = await PhotonSearchClient.search(query: query, region: region, limit: limit)
+            if Task.isCancelled { return [] }
+            merged = photon.isEmpty
+                ? await NominatimSearchClient.search(query: query, region: region, limit: limit)
+                : photon
+        }
         var deduped: [PlaceSearchResult] = []
         for result in merged {
             let isDuplicate = deduped.contains { existing in
@@ -401,6 +434,12 @@ public enum GlobalPlaceSearch {
             if deduped.count >= max(1, limit) {
                 break
             }
+        }
+        if !Task.isCancelled {
+            cache.lock.lock()
+            if cache.entries.count > 64 { cache.entries.removeAll() }
+            cache.entries[cacheKey] = (Date(), deduped)
+            cache.lock.unlock()
         }
         return deduped
     }

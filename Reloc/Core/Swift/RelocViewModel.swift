@@ -285,6 +285,12 @@ public final class RelocViewModel: ObservableObject {
     private var pendingBackgroundSnapshot: SessionSnapshot?
     private var pendingBackgroundTrajectoryProgress: TrajectoryProgress?
     private var pendingBackgroundJoystickProgress: JoystickProgress?
+    // UI publish throttling: session callbacks can fire at NMEA/burst rate
+    // (up to ~4 Hz); every @Published write re-renders all three tabs.
+    private var lastSnapshotPublishAt: TimeInterval = 0
+    private var lastProgressPublishAt: TimeInterval = 0
+    private var pendingEvents: [ProtocolEvent] = []
+    private var eventFlushTask: Task<Void, Never>?
     private var routePlanningTask: Task<Void, Never>?
     private var routePlanningGeneration: Int = 0
     private var suppressRouteReplan = false
@@ -521,7 +527,28 @@ public final class RelocViewModel: ObservableObject {
     private func appendEvent(_ event: ProtocolEvent) {
         // Protocol log switch off: write nothing (hankinsus/MFi-v3).
         guard protocolLoggingEnabled else { return }
-        events.append(event)
+        // Batch log publishes to <=4 Hz: each events write re-renders the
+        // map/settings/logs tabs and re-filters the whole log list.
+        pendingEvents.append(event)
+        if event.isError || pendingEvents.count >= 50 {
+            flushPendingEvents()
+            return
+        }
+        guard eventFlushTask == nil else { return }
+        eventFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.eventFlushTask = nil
+            self.flushPendingEvents()
+        }
+    }
+
+    private func flushPendingEvents() {
+        eventFlushTask?.cancel()
+        eventFlushTask = nil
+        guard !pendingEvents.isEmpty else { return }
+        events.append(contentsOf: pendingEvents)
+        pendingEvents.removeAll(keepingCapacity: true)
         if events.count > 500 {
             events.removeFirst(events.count - 500)
         }
@@ -541,6 +568,7 @@ public final class RelocViewModel: ObservableObject {
 
     private func handleAppEnteredForeground() {
         isAppInForeground = true
+        flushPendingEvents()
         if let pending = pendingBackgroundSnapshot {
             pendingBackgroundSnapshot = nil
             snapshot = pending
@@ -2221,9 +2249,15 @@ public final class RelocViewModel: ObservableObject {
                         || self.snapshot.activeSentences != snap.activeSentences
                         || self.snapshot.lastError != snap.lastError
 
-                    if self.isAppInForeground || stateChanged || !self.isAccessoryLocationConfirmed {
+                    let nowUptime = ProcessInfo.processInfo.systemUptime
+                    let snapshotDue = nowUptime - self.lastSnapshotPublishAt >= 0.5
+                    if stateChanged || !snap.isRunning || !self.isAccessoryLocationConfirmed
+                        || (self.isAppInForeground && snapshotDue) {
                         self.pendingBackgroundSnapshot = nil
-                        self.snapshot = snap
+                        self.lastSnapshotPublishAt = nowUptime
+                        if self.snapshot != snap {
+                            self.snapshot = snap
+                        }
                         self.updateInjectionPhase()
                     } else {
                         self.pendingBackgroundSnapshot = snap
@@ -2269,8 +2303,11 @@ public final class RelocViewModel: ObservableObject {
                         || self.trajectoryProgress?.lapCount != progress.lapCount
                         || self.trajectoryProgress?.isPaused != progress.isPaused
                         || self.trajectoryProgress?.isBriefStopping != progress.isBriefStopping
-                    if self.isAppInForeground || importantTransition {
+                    let nowUptime = ProcessInfo.processInfo.systemUptime
+                    if importantTransition
+                        || (self.isAppInForeground && nowUptime - self.lastProgressPublishAt >= 0.25) {
                         self.pendingBackgroundTrajectoryProgress = nil
+                        self.lastProgressPublishAt = nowUptime
                         self.trajectoryProgress = progress
                     } else {
                         self.pendingBackgroundTrajectoryProgress = progress
@@ -2283,8 +2320,11 @@ public final class RelocViewModel: ObservableObject {
                     let importantTransition = self.joystickProgress?.isWaitingForStartLock != progress.isWaitingForStartLock
                         || self.joystickProgress?.isCruiseLocked != progress.isCruiseLocked
                         || self.joystickProgress?.isMoving != progress.isMoving
-                    if self.isAppInForeground || importantTransition {
+                    let nowUptime = ProcessInfo.processInfo.systemUptime
+                    if importantTransition
+                        || (self.isAppInForeground && nowUptime - self.lastProgressPublishAt >= 0.25) {
                         self.pendingBackgroundJoystickProgress = nil
+                        self.lastProgressPublishAt = nowUptime
                         self.joystickProgress = progress
                     } else {
                         self.pendingBackgroundJoystickProgress = progress
@@ -3271,10 +3311,14 @@ public final class RelocViewModel: ObservableObject {
     }
 
     public func clearLogs() {
+        eventFlushTask?.cancel()
+        eventFlushTask = nil
+        pendingEvents.removeAll()
         events.removeAll()
     }
 
     public func exportedLogsText() -> String {
+        flushPendingEvents()
         let formatter = ISO8601DateFormatter()
         return events.map { "[\(formatter.string(from: $0.timestamp))] \($0.detail)" }.joined(separator: "\n")
     }

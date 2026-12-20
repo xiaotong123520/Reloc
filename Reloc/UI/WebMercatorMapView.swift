@@ -185,6 +185,8 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
     private var routeWaypointNorms: [CGPoint] = []
     private var lastPolylineSignature = ""
     private var lastWaypointsSignature = ""
+    private var lastRoutePathKey = ""
+    private var lastLayoutBounds = CGRect.zero
 
     private var panGesture: UIPanGestureRecognizer?
     private var pinchGesture: UIPinchGestureRecognizer?
@@ -346,7 +348,12 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
         routeStrokeLayer.frame = bounds
         pinContainer.frame = bounds
         freehandOverlay.frame = bounds
-        renderScene()
+        // SwiftUI updateUIView triggers layoutSubviews on every parent render
+        // (progress/snapshot rate); re-rendering tiles then is pure waste.
+        if bounds != lastLayoutBounds {
+            lastLayoutBounds = bounds
+            renderScene()
+        }
         if !hasReportedInitialRegion, bounds.width > 1, bounds.height > 1 {
             hasReportedInitialRegion = true
             notifyRegionChanged()
@@ -463,10 +470,20 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
         let polySig = Self.polylineSignature(for: polyline)
         if polySig != lastPolylineSignature {
             lastPolylineSignature = polySig
-            routePolylineNorms = polyline.map { WebMercatorProjection.toNormalized($0) }
+            // Display-only decimation (max 900 vertices): layoutPins rebuilds
+            // the screen-space path on every pan/pinch frame.
+            let display: [CLLocationCoordinate2D]
+            if polyline.count > 900 {
+                let strideStep = Double(polyline.count - 1) / 899.0
+                display = (0..<900).map { polyline[min(polyline.count - 1, Int((Double($0) * strideStep).rounded()))] }
+            } else {
+                display = polyline
+            }
+            routePolylineNorms = display.map { WebMercatorProjection.toNormalized($0) }
+            lastRoutePathKey = ""
         }
 
-        let wpSig = waypoints.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) }.joined(separator: ";")
+        let wpSig = Self.polylineSignature(for: waypoints)
         if wpSig != lastWaypointsSignature {
             lastWaypointsSignature = wpSig
             routeWaypointNorms = waypoints.map { WebMercatorProjection.toNormalized($0) }
@@ -841,18 +858,25 @@ final class WebMercatorCanvasView: UIView, UIGestureRecognizerDelegate {
     private func layoutPins() {
         guard bounds.width > 1, bounds.height > 1 else { return }
 
-        if routePolylineNorms.count >= 2 {
-            let path = CGMutablePath()
-            let firstPt = screenPoint(for: routePolylineNorms[0])
-            path.move(to: firstPt)
-            for idx in 1..<routePolylineNorms.count {
-                path.addLine(to: screenPoint(for: routePolylineNorms[idx]))
+        // Rebuild the route path only when camera/bounds/route actually
+        // changed; pin-only updates (active coordinate at progress rate)
+        // must not re-tessellate the whole polyline.
+        let routePathKey = "\(lastPolylineSignature)|\(centerNorm.x)|\(centerNorm.y)|\(currentZoom)|\(bounds.width)x\(bounds.height)"
+        if routePathKey != lastRoutePathKey {
+            lastRoutePathKey = routePathKey
+            if routePolylineNorms.count >= 2 {
+                let path = CGMutablePath()
+                let firstPt = screenPoint(for: routePolylineNorms[0])
+                path.move(to: firstPt)
+                for idx in 1..<routePolylineNorms.count {
+                    path.addLine(to: screenPoint(for: routePolylineNorms[idx]))
+                }
+                routeCasingLayer.path = path
+                routeStrokeLayer.path = path
+            } else {
+                routeCasingLayer.path = nil
+                routeStrokeLayer.path = nil
             }
-            routeCasingLayer.path = path
-            routeStrokeLayer.path = path
-        } else {
-            routeCasingLayer.path = nil
-            routeStrokeLayer.path = nil
         }
 
         for (idx, norm) in routeWaypointNorms.enumerated() where idx < routeWaypointViews.count {

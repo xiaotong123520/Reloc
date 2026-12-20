@@ -652,6 +652,52 @@ public enum RouteGeometry {
         return result
     }
 
+    /// Single-pass elevation chart data: statistics + downsampled profile share
+    /// one cumulative-distance walk (previously two full trig passes per render).
+    public static func elevationChartData(
+        of points: [RoutePoint], maxSamples: Int = 120
+    ) -> (statistics: RouteStatistics, profile: [(distanceMeters: Double, altitude: Double)])? {
+        guard let first = points.first, points.count >= 2, maxSamples >= 2 else { return nil }
+        var cumulative: [Double] = [0]
+        cumulative.reserveCapacity(points.count)
+        var minLat = first.latitude, maxLat = first.latitude
+        var minLon = first.longitude, maxLon = first.longitude
+        var minAlt = first.altitude, maxAlt = first.altitude
+        var gain = 0.0, loss = 0.0
+        var referenceAlt = first.altitude
+        for i in 1..<points.count {
+            let pt = points[i]
+            cumulative.append(cumulative[i - 1] + distanceMeters(from: points[i - 1], to: pt))
+            minLat = min(minLat, pt.latitude); maxLat = max(maxLat, pt.latitude)
+            minLon = min(minLon, pt.longitude); maxLon = max(maxLon, pt.longitude)
+            minAlt = min(minAlt, pt.altitude); maxAlt = max(maxAlt, pt.altitude)
+            let delta = pt.altitude - referenceAlt
+            if delta >= 3.0 { gain += delta; referenceAlt = pt.altitude }
+            else if delta <= -3.0 { loss += -delta; referenceAlt = pt.altitude }
+        }
+        let total = cumulative[cumulative.count - 1]
+        let stats = RouteStatistics(
+            pointCount: points.count, totalDistanceMeters: total,
+            straightLineDistanceMeters: distanceMeters(from: first, to: points[points.count - 1]),
+            minLatitude: minLat, maxLatitude: maxLat, minLongitude: minLon, maxLongitude: maxLon,
+            minAltitude: minAlt, maxAltitude: maxAlt,
+            elevationGainMeters: gain, elevationLossMeters: loss)
+        guard total > 0 else { return (stats, [(0, first.altitude)]) }
+        let count = min(maxSamples, points.count)
+        var profile: [(Double, Double)] = []
+        profile.reserveCapacity(count)
+        var idx = 0
+        for s in 0..<count {
+            let target = total * Double(s) / Double(count - 1)
+            while idx < cumulative.count - 2 && cumulative[idx + 1] < target { idx += 1 }
+            let seg = cumulative[idx + 1] - cumulative[idx]
+            let frac = seg > 0 ? min(1, max(0, (target - cumulative[idx]) / seg)) : 0
+            let alt = points[idx].altitude + (points[idx + 1].altitude - points[idx].altitude) * frac
+            profile.append((target, alt))
+        }
+        return (stats, profile)
+    }
+
     public static func formatETA(seconds: Double) -> String {
         guard seconds.isFinite && seconds > 0 else { return "--" }
         let total = Int(seconds.rounded())
