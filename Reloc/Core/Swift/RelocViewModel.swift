@@ -1278,6 +1278,59 @@ public final class RelocViewModel: ObservableObject {
         }
     }
 
+
+    public enum RouteExportFormat { case gpx, kml, geojson }
+
+    public func exportCurrentRoute(format: RouteExportFormat, suggestedName: String) -> URL? {
+        guard plannedRoutePoints.count >= 2 else { return nil }
+        let data: Data; let ext: String
+        switch format {
+        case .gpx: return exportCurrentRouteToGPX(suggestedName: suggestedName)
+        case .kml: data = GPXCodec.exportKMLRoute(name: suggestedName, points: plannedRoutePoints, waypoints: routeWaypoints); ext = "kml"
+        case .geojson: data = GPXCodec.exportGeoJSONRoute(name: suggestedName, points: plannedRoutePoints, waypoints: routeWaypoints); ext = "geojson"
+        }
+        do { return try GPXCodec.writeTemporaryFile(name: suggestedName, data: data, fileExtension: ext) }
+        catch { alertMessage = error.localizedDescription; return nil }
+    }
+
+    public func duplicateSavedRoute(_ route: SavedRoute) {
+        var copy = route
+        copy.id = UUID()
+        copy.name = route.name + " (2)"
+        copy.createdAt = Date()
+        savedRoutes.insert(copy, at: 0)
+        store.saveSavedRoutes(savedRoutes)
+    }
+
+    public func duplicateFavorite(_ favorite: FavoriteLocation) {
+        var copy = favorite
+        copy.id = UUID()
+        copy.name = favorite.name + " (2)"
+        favorites.insert(copy, at: 0)
+        store.saveFavorites(favorites)
+    }
+
+    /// Multi-format coordinate text for sharing (WGS-84 / GCJ-02 / lon-lat / DMS / geo URI).
+    public static func coordinateText(name: String, latitude: Double, longitude: Double, altitude: Double, format: Int) -> String {
+        switch format {
+        case 1: return String(format: "%.6f, %.6f", latitude, longitude)
+        case 2:
+            let g = CoordinateTransform.wgs84ToGCJ02(lat: latitude, lon: longitude)
+            return String(format: "%.6f, %.6f", g.latitude, g.longitude)
+        case 3: return String(format: "%.6f, %.6f", longitude, latitude)
+        case 4:
+            func dms(_ v: Double, _ pos: String, _ neg: String) -> String {
+                let a = abs(v); let d = Int(a); let mFull = (a - Double(d)) * 60
+                let m = Int(mFull); let sec = (mFull - Double(m)) * 60
+                return String(format: "%d°%02d'%05.2f\"%@", d, m, sec, v >= 0 ? pos : neg)
+            }
+            return dms(latitude, "N", "S") + " " + dms(longitude, "E", "W")
+        case 5: return String(format: "geo:%.6f,%.6f", latitude, longitude)
+        default:
+            return "\(name) (\(String(format: "%.6f, %.6f, %.1fm", latitude, longitude, altitude)))"
+        }
+    }
+
     // MARK: - Favorites & Routes Backup (JSON Import / Export)
 
     /// Exports all saved places and saved routes as a versioned Reloc JSON backup file.
@@ -1959,6 +2012,9 @@ public final class RelocViewModel: ObservableObject {
         } else if let firstName = routeWaypoints.first?.name, let lastName = routeWaypoints.last?.name {
             selectedPlaceName = "\(firstName) → \(lastName)"
         }
+        recordRecent(name: selectedPlaceName,
+                     subtitle: RouteGeometry.formatDistance(plannedRouteDistanceMeters),
+                     location: startLoc)
         isRouteSessionActive = true
         isJoystickSessionActive = false
         joystickProgress = nil

@@ -749,6 +749,9 @@ struct PlacesSheet: View {
                 } label: {
                     Label(L10n.tr("places.action.copy_coords"), systemImage: "doc.on.doc")
                 }
+                Button { viewModel.duplicateFavorite(fav) } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
                 Button {
                     dismiss()
                     onExportFavoriteGPX(fav)
@@ -1093,6 +1096,9 @@ struct PlacesSheet: View {
                     renamingRoute = route
                 } label: {
                     Label(L10n.tr("common.rename"), systemImage: "pencil")
+                }
+                Button { viewModel.duplicateSavedRoute(route) } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
                 }
                 Divider()
                 Button(role: .destructive) {

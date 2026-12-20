@@ -582,6 +582,76 @@ public enum RouteGeometry {
         return formatPaceSeconds(secondsPerKm)
     }
 
+
+    // MARK: - Route statistics & elevation profile
+
+    public struct RouteStatistics: Equatable, Sendable {
+        public let pointCount: Int
+        public let totalDistanceMeters: Double
+        public let straightLineDistanceMeters: Double
+        public let minLatitude: Double
+        public let maxLatitude: Double
+        public let minLongitude: Double
+        public let maxLongitude: Double
+        public let minAltitude: Double
+        public let maxAltitude: Double
+        public let elevationGainMeters: Double
+        public let elevationLossMeters: Double
+        public var hasMeaningfulElevation: Bool { maxAltitude - minAltitude >= 2.0 }
+    }
+
+    /// Single-pass statistics. Elevation gain/loss uses a 3 m hysteresis
+    /// reference so GPS altitude noise does not inflate the totals.
+    public static func statistics(of points: [RoutePoint]) -> RouteStatistics? {
+        guard let first = points.first else { return nil }
+        var total = 0.0
+        var minLat = first.latitude, maxLat = first.latitude
+        var minLon = first.longitude, maxLon = first.longitude
+        var minAlt = first.altitude, maxAlt = first.altitude
+        var gain = 0.0, loss = 0.0
+        var referenceAlt = first.altitude
+        for i in points.indices {
+            let pt = points[i]
+            minLat = min(minLat, pt.latitude); maxLat = max(maxLat, pt.latitude)
+            minLon = min(minLon, pt.longitude); maxLon = max(maxLon, pt.longitude)
+            minAlt = min(minAlt, pt.altitude); maxAlt = max(maxAlt, pt.altitude)
+            if i > 0 { total += distanceMeters(from: points[i - 1], to: pt) }
+            let delta = pt.altitude - referenceAlt
+            if delta >= 3.0 { gain += delta; referenceAlt = pt.altitude }
+            else if delta <= -3.0 { loss += -delta; referenceAlt = pt.altitude }
+        }
+        let straight = points.count >= 2 ? distanceMeters(from: first, to: points[points.count - 1]) : 0
+        return RouteStatistics(pointCount: points.count, totalDistanceMeters: total,
+            straightLineDistanceMeters: straight, minLatitude: minLat, maxLatitude: maxLat,
+            minLongitude: minLon, maxLongitude: maxLon, minAltitude: minAlt, maxAltitude: maxAlt,
+            elevationGainMeters: gain, elevationLossMeters: loss)
+    }
+
+    /// Distance/altitude samples evenly spaced by cumulative distance (for charts).
+    public static func elevationProfile(of points: [RoutePoint], maxSamples: Int = 120) -> [(distanceMeters: Double, altitude: Double)] {
+        guard points.count >= 2, maxSamples >= 2 else {
+            return points.map { (0, $0.altitude) }
+        }
+        var cumulative: [Double] = [0]
+        for i in 1..<points.count {
+            cumulative.append(cumulative[i - 1] + distanceMeters(from: points[i - 1], to: points[i]))
+        }
+        let total = cumulative[cumulative.count - 1]
+        guard total > 0 else { return [(0, points[0].altitude)] }
+        let count = min(maxSamples, points.count)
+        var result: [(Double, Double)] = []
+        var idx = 0
+        for s in 0..<count {
+            let target = total * Double(s) / Double(count - 1)
+            while idx < cumulative.count - 2 && cumulative[idx + 1] < target { idx += 1 }
+            let seg = cumulative[idx + 1] - cumulative[idx]
+            let frac = seg > 0 ? min(1, max(0, (target - cumulative[idx]) / seg)) : 0
+            let alt = points[idx].altitude + (points[idx + 1].altitude - points[idx].altitude) * frac
+            result.append((target, alt))
+        }
+        return result
+    }
+
     public static func formatETA(seconds: Double) -> String {
         guard seconds.isFinite && seconds > 0 else { return "--" }
         let total = Int(seconds.rounded())

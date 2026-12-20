@@ -984,12 +984,20 @@ struct MapPickerView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .environment(\.layoutDirection, hasAddress ? (L10n.isRTL ? .rightToLeft : .leftToRight) : .leftToRight)
-                        Button {
-                            let text = "\(viewModel.selectedPlaceName) (\(String(format: "%.6f, %.6f, %.1fm", viewModel.inspectedLocation.latitude, viewModel.inspectedLocation.longitude, viewModel.inspectedLocation.altitude)))"
-                            UIPasteboard.general.string = text
-                            RelocTheme.hapticLight()
-                            copiedAddressToast = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedAddressToast = false }
+                        Menu {
+                            ForEach([(0, "Name + WGS-84"), (1, "WGS-84 lat,lon"), (2, "GCJ-02 lat,lon"), (3, "lon,lat"), (4, "DMS"), (5, "geo: URI")], id: \.0) { item in
+                                Button(item.1) {
+                                    UIPasteboard.general.string = RelocViewModel.coordinateText(
+                                        name: viewModel.selectedPlaceName,
+                                        latitude: viewModel.inspectedLocation.latitude,
+                                        longitude: viewModel.inspectedLocation.longitude,
+                                        altitude: viewModel.inspectedLocation.altitude,
+                                        format: item.0)
+                                    RelocTheme.hapticLight()
+                                    copiedAddressToast = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedAddressToast = false }
+                                }
+                            }
                         } label: {
                             Image(systemName: copiedAddressToast ? "checkmark.circle.fill" : "doc.on.doc")
                                 .font(.caption)
@@ -1389,6 +1397,9 @@ struct MapPickerView: View {
     private var routeControlCard: some View {
         let cardInner = VStack(alignment: .leading, spacing: 10) {
             sheetGrabber
+            if viewModel.plannedRoutePoints.count >= 2 {
+                ElevationProfileView(points: viewModel.plannedRoutePoints)
+            }
 
             // Header: Route title, stats & quick edit buttons
             HStack(alignment: .center, spacing: 10) {
@@ -1456,6 +1467,16 @@ struct MapPickerView: View {
                                     } label: {
                                         Label(L10n.tr("gpx.action.export"), systemImage: "square.and.arrow.up")
                                     }
+                                    Button {
+                                        if let url = viewModel.exportCurrentRoute(format: .kml, suggestedName: defaultRouteSaveName) {
+                                            activeSheet = .share(SharedFileItem(url: url))
+                                        }
+                                    } label: { Label("KML", systemImage: "globe") }
+                                    Button {
+                                        if let url = viewModel.exportCurrentRoute(format: .geojson, suggestedName: defaultRouteSaveName) {
+                                            activeSheet = .share(SharedFileItem(url: url))
+                                        }
+                                    } label: { Label("GeoJSON", systemImage: "curlybraces") }
                                 }
                                 Button {
                                     presentGPXImporter()
@@ -2442,16 +2463,22 @@ struct MapPickerView: View {
     }
 
     private func parseCoordinateInput(_ input: String) -> (lat: Double, lon: Double, alt: Double?)? {
-        let normalized = L10n.normalizeNumericString(input)
+        var raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.lowercased().hasPrefix("geo:") { raw = String(raw.dropFirst(4)) }
+        if let open = raw.lastIndex(of: "("), raw.hasSuffix(")") {
+            raw = String(raw[raw.index(after: open)..<raw.index(before: raw.endIndex)])
+        }
+        let normalized = L10n.normalizeNumericString(raw)
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "،", with: ",")
         let parts = normalized.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         guard parts.count == 2 || parts.count == 3,
-              let lat = Double(parts[0]), let lon = Double(parts[1]),
-              lat.isFinite, lon.isFinite,
-              (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lon) else {
+              var lat = Double(parts[0]), var lon = Double(parts[1]),
+              lat.isFinite, lon.isFinite else {
             return nil
         }
+        if abs(lat) > 90, abs(lon) <= 90 { swap(&lat, &lon) }
+        guard (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lon) else { return nil }
         if parts.count == 3 {
             let altToken = parts[2].trimmingCharacters(in: CharacterSet(charactersIn: "mMم "))
             guard let alt = Double(altToken), alt.isFinite, (-500.0...50_000.0).contains(alt) else {

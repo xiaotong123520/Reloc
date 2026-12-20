@@ -248,6 +248,9 @@ public enum GPXCodec {
         lines.append("  <metadata>")
         lines.append("    <name>\(escapeXML(safeName))</name>")
         lines.append("    <time>\(iso.string(from: startDate))</time>")
+        if let stats = RouteGeometry.statistics(of: points) {
+            lines.append("    <bounds minlat=\"\(String(format: "%.7f", stats.minLatitude))\" minlon=\"\(String(format: "%.7f", stats.minLongitude))\" maxlat=\"\(String(format: "%.7f", stats.maxLatitude))\" maxlon=\"\(String(format: "%.7f", stats.maxLongitude))\"/>")
+        }
         lines.append("  </metadata>")
 
         for wp in waypoints {
@@ -301,12 +304,55 @@ public enum GPXCodec {
         return exportRoute(name: wp.name, points: [], waypoints: [wp], startDate: date)
     }
 
+
+    /// Exports a route as KML (Google Earth). KML coordinate order is lon,lat,alt.
+    public static func exportKMLRoute(name: String, points: [RoutePoint], waypoints: [RouteWaypoint] = []) -> Data {
+        let safeName = cleanName(name) ?? "Reloc Route"
+        var lines = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                     "<kml xmlns=\"http://www.opengis.net/kml/2.2\">", "  <Document>",
+                     "    <name>\(escapeXML(safeName))</name>",
+                     "    <Style id=\"route\"><LineStyle><color>ff3b82f6</color><width>4</width></LineStyle></Style>"]
+        for wp in waypoints {
+            lines.append("    <Placemark><name>\(escapeXML(wp.name))</name><Point><coordinates>\(String(format: "%.7f,%.7f,%.1f", wp.longitude, wp.latitude, clampAltitude(wp.altitude)))</coordinates></Point></Placemark>")
+        }
+        if points.count >= 2 {
+            let coords = points.map { String(format: "%.7f,%.7f,%.1f", $0.longitude, $0.latitude, clampAltitude($0.altitude)) }.joined(separator: " ")
+            lines.append("    <Placemark><name>\(escapeXML(safeName))</name><styleUrl>#route</styleUrl><LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>\(coords)</coordinates></LineString></Placemark>")
+        }
+        lines.append("  </Document>")
+        lines.append("</kml>")
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
+    }
+
+    /// Exports a route as GeoJSON FeatureCollection. Coordinate order is [lon, lat, alt].
+    public static func exportGeoJSONRoute(name: String, points: [RoutePoint], waypoints: [RouteWaypoint] = []) -> Data {
+        let safeName = cleanName(name) ?? "Reloc Route"
+        var features: [[String: Any]] = []
+        if points.count >= 2 {
+            let coords: [[Double]] = points.map { [$0.longitude, $0.latitude, clampAltitude($0.altitude)] }
+            var props: [String: Any] = ["name": safeName]
+            if let stats = RouteGeometry.statistics(of: points) {
+                props["distanceMeters"] = stats.totalDistanceMeters
+                props["elevationGainMeters"] = stats.elevationGainMeters
+                props["elevationLossMeters"] = stats.elevationLossMeters
+            }
+            features.append(["type": "Feature", "properties": props,
+                             "geometry": ["type": "LineString", "coordinates": coords]])
+        }
+        for wp in waypoints {
+            features.append(["type": "Feature", "properties": ["name": wp.name],
+                             "geometry": ["type": "Point", "coordinates": [wp.longitude, wp.latitude, clampAltitude(wp.altitude)]]])
+        }
+        let root: [String: Any] = ["type": "FeatureCollection", "features": features]
+        return (try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    }
+
     /// Writes GPX data to a cleanly named temporary `.gpx` file suitable for iOS Share Sheet / AirDrop / Files.
-    public static func writeTemporaryFile(name: String, data: Data) throws -> URL {
+    public static func writeTemporaryFile(name: String, data: Data, fileExtension: String = "gpx") throws -> URL {
         let sanitized = sanitizeFilename(name)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("RelocGPXExport", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("\(sanitized).gpx")
+        let url = dir.appendingPathComponent("\(sanitized).\(fileExtension)")
         try data.write(to: url, options: .atomic)
         return url
     }
