@@ -88,6 +88,16 @@ public final class RelocViewModel: ObservableObject {
     @Published public var refreshCountdownPreset: RefreshCountdownPreset {
         didSet { store.refreshCountdownPreset = refreshCountdownPreset }
     }
+    @Published public var wifiMode: WiFiMode {
+        didSet { store.wifiMode = wifiMode }
+    }
+    @Published public var protocolLoggingEnabled: Bool {
+        didSet { store.protocolLoggingEnabled = protocolLoggingEnabled }
+    }
+    /// True when user-imported MFi credentials exist in the Keychain
+    /// (they take precedence over any bundled credentials).
+    @Published public private(set) var hasImportedMFiCredentials: Bool = false
+    @Published public private(set) var hasBundledMFiCredentials: Bool = false
 
     // MARK: - Target & Selected Location (WGS-84)
     /// The location currently being sent to the iPhone (or ready to send).
@@ -378,6 +388,8 @@ public final class RelocViewModel: ObservableObject {
         self.mapStyle = store.mapStyle
         self.mapSource = store.mapSource
         self.refreshCountdownPreset = store.refreshCountdownPreset
+        self.wifiMode = store.wifiMode
+        self.protocolLoggingEnabled = store.protocolLoggingEnabled
         self.targetLocation = store.lastTargetLocation
         let initialPreset = store.routePreset
         self.routePreset = initialPreset
@@ -397,7 +409,9 @@ public final class RelocViewModel: ObservableObject {
         self.isLocationReducedAccuracy = coreLocation.isReducedAccuracy
         self.isAppInForeground = UIApplication.shared.applicationState != .background
 
-        self.mfiSigner = store.loadBundledMFiSigner()
+        self.mfiSigner = store.loadMFiSigner()
+        self.hasImportedMFiCredentials = store.hasImportedMFiCredentials
+        self.hasBundledMFiCredentials = store.loadBundledMFiSigner() != nil
         self.lastKnownRealLocation = store.loadCachedRealLocation()
         self.lastPersistedRealLocation = self.lastKnownRealLocation
         self.keepAlive.setBackgroundIndicatorEnabled(self.backgroundLocationIndicatorEnabled)
@@ -505,6 +519,8 @@ public final class RelocViewModel: ObservableObject {
     }
 
     private func appendEvent(_ event: ProtocolEvent) {
+        // Protocol log switch off: write nothing (hankinsus/MFi-v3).
+        guard protocolLoggingEnabled else { return }
         events.append(event)
         if events.count > 500 {
             events.removeFirst(events.count - 500)
@@ -1971,6 +1987,55 @@ public final class RelocViewModel: ObservableObject {
         store.saveInterruptedSession(rec)
     }
 
+    // MARK: - Runtime MFi Credential Import (hankinsus/MFi-v3)
+
+    /// Imports a certificate.p7b + identity.pk8 pair into the Keychain after
+    /// size and signer-construction validation. Imported credentials take
+    /// precedence over bundled ones from the next session on.
+    @discardableResult
+    public func importMFiCredentials(certificateData: Data, privateKeyData: Data) -> Bool {
+        do {
+            let signer = try MFiCredentialKeychain.save(
+                certificateData: certificateData,
+                privateKeyData: privateKeyData
+            )
+            hasImportedMFiCredentials = true
+            if !snapshot.isRunning {
+                mfiSigner = signer
+            }
+            alertMessage = L10n.tr("settings.mfi.import.success")
+            return true
+        } catch {
+            alertMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    public func removeImportedMFiCredentials() {
+        MFiCredentialKeychain.remove()
+        hasImportedMFiCredentials = false
+        if !snapshot.isRunning {
+            mfiSigner = store.loadMFiSigner()
+        }
+        alertMessage = L10n.tr("settings.mfi.remove.success")
+    }
+
+    // MARK: - Favorites Reorder (NepetaDev/Relocate)
+
+    /// Reorders favorites from a (possibly filtered) visible list and persists
+    /// the new order. Non-visible favorites keep their relative positions.
+    public func moveFavorites(visibleIDs: [UUID], fromOffsets: IndexSet, toOffset: Int) {
+        var visible = visibleIDs.compactMap { id in favorites.first(where: { $0.id == id }) }
+        guard visible.count == visibleIDs.count else { return }
+        visible.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        var iterator = visible.makeIterator()
+        let visibleSet = Set(visibleIDs)
+        favorites = favorites.map { fav in
+            visibleSet.contains(fav.id) ? (iterator.next() ?? fav) : fav
+        }
+        store.saveFavorites(favorites)
+    }
+
     // MARK: - Session Readiness
 
     public var canStartSession: Bool {
@@ -2137,6 +2202,7 @@ public final class RelocViewModel: ObservableObject {
             id: sessionID,
             initialLocation: targetLocation,
             microJitterEnabled: microJitterEnabled,
+            longJumpWarmup: (distanceFromRealLocationMeters ?? 0) > NMEATelemetrySynthesizer.longJumpThresholdMeters,
             trajectoryDriver: trajectoryDriver,
             joystickDriver: joystickDriver,
             onEvent: { [weak self] event in
@@ -2875,7 +2941,11 @@ public final class RelocViewModel: ObservableObject {
         locationRefreshSawDisabled = false
         locationRefreshRetryCount += 1 // stepped countdown escalates per launch
         lastRestoreAuthStatus = coreLocation.authorizationStatus
-        LocationRefreshPresenter.shared.startLocationRefreshGuide(countdownSeconds: countdown, isDistant: distant)
+        LocationRefreshPresenter.shared.startLocationRefreshGuide(
+            countdownSeconds: countdown,
+            isDistant: distant,
+            wifiGuidance: wifiMode.guidance(isDistant: distant)
+        )
         session?.triggerFastBurst(seconds: max(60.0, Double(countdown) + 40.0))
         guard !skipAutoSettingsJump else { return }
         // Wait briefly for PiP to enter smoothly before switching to Settings (prevents stutter).

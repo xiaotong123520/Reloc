@@ -97,6 +97,7 @@ public final class AccessoryLocationSession {
     private var pendingReconnectReason: String?
     private var fallbackRealLocation: TargetLocation?
     private var telemetrySynthesizer = NMEATelemetrySynthesizer()
+    private var pendingLongJumpWarmup = false
 
     public let locationBox: LiveLocationBox
     private let trajectoryDriver: TrajectoryDriver?
@@ -115,6 +116,7 @@ public final class AccessoryLocationSession {
         id: UUID = UUID(),
         initialLocation: TargetLocation,
         microJitterEnabled: Bool = false,
+        longJumpWarmup: Bool = false,
         trajectoryDriver: TrajectoryDriver? = nil,
         joystickDriver: JoystickDriver? = nil,
         onEvent: @escaping EventCallback,
@@ -130,6 +132,7 @@ public final class AccessoryLocationSession {
         self.id = id
         self.locationBox = LiveLocationBox(initialLocation)
         self.microJitterEnabled = microJitterEnabled
+        self.pendingLongJumpWarmup = longJumpWarmup
         self.trajectoryDriver = trajectoryDriver
         self.joystickDriver = joystickDriver
         self.onEvent = onEvent
@@ -271,6 +274,18 @@ public final class AccessoryLocationSession {
     /// void-fix pulse and micro-motion burst to reset `locationd`'s Kalman filter.
     public func notifyLocationUpdated(resetKalman: Bool = true, burstSeconds: TimeInterval = 10.0) {
         stateLock.lock()
+        // Mid-session jump >15 km from the real location: reacquire gradually
+        // (satellites 6 -> 11, HDOP 2.2 -> 0.7) like a cold start.
+        if let real = fallbackRealLocation {
+            let target = locationBox.get()
+            let jump = RouteGeometry.distanceMeters(
+                lat1: real.latitude, lon1: real.longitude,
+                lat2: target.latitude, lon2: target.longitude
+            )
+            if jump > NMEATelemetrySynthesizer.longJumpThresholdMeters {
+                pendingLongJumpWarmup = true
+            }
+        }
         coreLocationConfirmed = false
         if resetKalman {
             pendingKalmanReset = true
@@ -836,6 +851,13 @@ public final class AccessoryLocationSession {
                                 target = CoordinateTransform.applyMicroJitter(to: target)
                             }
                         }
+
+                        stateLock.lock()
+                        if pendingLongJumpWarmup {
+                            pendingLongJumpWarmup = false
+                            telemetrySynthesizer.beginLongJumpWarmup()
+                        }
+                        stateLock.unlock()
 
                         var frame = telemetrySynthesizer.synthesize(
                             for: target,

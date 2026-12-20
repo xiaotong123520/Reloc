@@ -260,6 +260,13 @@ public struct NMEATelemetrySynthesizer: Sendable {
     private var ticksUntilSatelliteStep: Int
     private var ticksUntilHdopStep: Int
     private var ticksUntilGeoidStep: Int
+    // Long-jump cold-start warm-up (hankinsus/MFi-v3 idea): after a >15 km jump
+    // the receiver reacquires gradually instead of instantly reporting a
+    // perfect fix — satellites ramp 6 -> 11 and HDOP improves 2.2 -> 0.7.
+    private var warmupPending = false
+    private var warmupStartedAt: Date?
+    public static let longJumpWarmupDurationSeconds: TimeInterval = 20.0
+    public static let longJumpThresholdMeters: Double = 15_000.0
 
     public init() {
         self.satellites = Int.random(in: 10...12)
@@ -269,6 +276,16 @@ public struct NMEATelemetrySynthesizer: Sendable {
         self.ticksUntilSatelliteStep = Int.random(in: 10...22)
         self.ticksUntilHdopStep = Int.random(in: 5...12)
         self.ticksUntilGeoidStep = Int.random(in: 12...26)
+    }
+
+    /// Arms the cold-start warm-up; it starts on the next synthesized frame.
+    public mutating func beginLongJumpWarmup() {
+        warmupPending = true
+        warmupStartedAt = nil
+    }
+
+    public var isLongJumpWarmupActive: Bool {
+        warmupPending || warmupStartedAt != nil
     }
 
     private static func normalizeCourse(_ deg: Double) -> Double {
@@ -300,10 +317,27 @@ public struct NMEATelemetrySynthesizer: Sendable {
         }
         let geoidSeparation = baseGeoid + (confirmed ? geoidJitterMeters : 0.0)
 
-        // 2. Satellites & HDOP: keep high-confidence values during acquisition, then smooth random walk.
+        // 2. Satellites & HDOP: long-jump warm-up first (gradual reacquisition),
+        // then high-confidence acquisition values, then smooth random walk.
         let effectiveSatellites: Int
         let effectiveHdop: Double
-        if confirmed {
+        if warmupPending || warmupStartedAt != nil {
+            if warmupStartedAt == nil {
+                warmupStartedAt = Date()
+                warmupPending = false
+            }
+            let elapsed = Date().timeIntervalSince(warmupStartedAt ?? Date())
+            let progress = min(1.0, max(0.0, elapsed / Self.longJumpWarmupDurationSeconds))
+            // Ease-out so most satellites lock early and HDOP settles gradually.
+            let eased = 1.0 - (1.0 - progress) * (1.0 - progress)
+            effectiveSatellites = Int((6.0 + 5.0 * eased).rounded())
+            effectiveHdop = ((2.2 - 1.5 * eased) * 10.0).rounded() / 10.0
+            if progress >= 1.0 {
+                warmupStartedAt = nil
+                satellites = 11
+                hdop = 0.7
+            }
+        } else if confirmed {
             ticksUntilSatelliteStep -= 1
             if ticksUntilSatelliteStep <= 0 {
                 let delta: Int

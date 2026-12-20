@@ -240,6 +240,11 @@ struct PlacesSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.tr("common.close")) { dismiss() }
                 }
+                if tab == 0 && viewModel.favorites.count > 1 {
+                    ToolbarItem(placement: .primaryAction) {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button {
@@ -446,6 +451,13 @@ struct PlacesSheet: View {
             } else {
                 ForEach(filteredFavorites) { fav in
                     favoriteRow(fav)
+                }
+                .onMove { offsets, destination in
+                    viewModel.moveFavorites(
+                        visibleIDs: filteredFavorites.map(\.id),
+                        fromOffsets: offsets,
+                        toOffset: destination
+                    )
                 }
             }
         } header: {

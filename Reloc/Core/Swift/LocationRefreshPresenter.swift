@@ -56,7 +56,7 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         super.init()
     }
 
-    func startLocationRefreshGuide(countdownSeconds: Int = 7, isDistant: Bool = false) {
+    func startLocationRefreshGuide(countdownSeconds: Int = 7, isDistant: Bool = false, wifiGuidance: String? = nil) {
         dismissTimer?.invalidate()
         dismissTimer = nil
         stopHeartbeat()
@@ -64,9 +64,14 @@ final class LocationRefreshPresenter: NSObject, ObservableObject {
         let clampedSecs = max(5, min(30, countdownSeconds))
         self.stepIndex = 1
         self.headline = L10n.tr("pip.step1.headline")
-        self.subtitle = isDistant
+        let baseSubtitle = isDistant
             ? L10n.format("pip.step1.distant_subtitle_seconds", clampedSecs)
             : L10n.format("pip.step1.subtitle_seconds", clampedSecs)
+        if let wifiGuidance, !wifiGuidance.isEmpty {
+            self.subtitle = baseSubtitle + "\n" + wifiGuidance
+        } else {
+            self.subtitle = baseSubtitle
+        }
         self.countdownSeconds = nil
         self.outcome = .inProgress
         self.wantsAutoStart = true

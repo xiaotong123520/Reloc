@@ -316,6 +316,9 @@ public final class CredentialStore {
         static let routeBriefStops = "reloc.routeBriefStops"
         static let joystickSpeed = "reloc.joystickSpeed"
         static let refreshCountdownPreset = "reloc.refreshCountdownPreset"
+        static let wifiMode = "reloc.wifiMode"
+        static let protocolLogging = "reloc.protocolLogging"
+        static let presetCitiesSeeded = "reloc.presetCitiesSeeded.v1"
         static let interruptedSession = "reloc.interruptedSession"
         static let lastRealLocation = "reloc.lastRealLocation"
         static let lastLatitude = "reloc.lastLat"
@@ -325,8 +328,10 @@ public final class CredentialStore {
 
     public var intervalSeconds: Double {
         get {
+            // Default NMEA interval is 2 s (hankinsus/MFi-v3); a stored user value wins.
+            if defaults.object(forKey: Keys.interval) == nil { return 2.0 }
             let v = defaults.double(forKey: Keys.interval)
-            return v >= 1.0 ? v : 1.0
+            return v >= 1.0 ? v : 2.0
         }
         set { defaults.set(max(1.0, newValue), forKey: Keys.interval) }
     }
@@ -345,7 +350,11 @@ public final class CredentialStore {
     }
 
     public var microJitterEnabled: Bool {
-        get { defaults.bool(forKey: Keys.microJitter) }
+        // Micro-jitter defaults to on (hankinsus/MFi-v3); a stored user value wins.
+        get {
+            if defaults.object(forKey: Keys.microJitter) == nil { return true }
+            return defaults.bool(forKey: Keys.microJitter)
+        }
         set { defaults.set(newValue, forKey: Keys.microJitter) }
     }
 
@@ -468,6 +477,21 @@ public final class CredentialStore {
         set { defaults.set(newValue.rawValue, forKey: Keys.refreshCountdownPreset) }
     }
 
+    public var wifiMode: WiFiMode {
+        get { defaults.string(forKey: Keys.wifiMode).flatMap(WiFiMode.init) ?? .auto }
+        set { defaults.set(newValue.rawValue, forKey: Keys.wifiMode) }
+    }
+
+    /// Protocol log recording switch (hankinsus/MFi-v3). When off, no new
+    /// protocol events are written to the in-app log.
+    public var protocolLoggingEnabled: Bool {
+        get {
+            if defaults.object(forKey: Keys.protocolLogging) == nil { return true }
+            return defaults.bool(forKey: Keys.protocolLogging)
+        }
+        set { defaults.set(newValue, forKey: Keys.protocolLogging) }
+    }
+
     private static let savedRoutesLock = NSLock()
 
     private static func savedRoutesFileURL() -> URL? {
@@ -523,10 +547,49 @@ public final class CredentialStore {
     private static let starterTokyoStationID = UUID(uuidString: "10000000-0000-4000-8000-000000000002")!
     private static let starterTaipei101ID = UUID(uuidString: "10000000-0000-4000-8000-000000000003")!
 
+    /// Preset favorite cities (hankinsus/MFi-v3 idea), seeded once; a preset is
+    /// skipped when an existing favorite is already within 30 km of it.
+    private static let presetCities: [(id: UUID, nameKey: String, latitude: Double, longitude: Double, altitude: Double)] = [
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000011")!, "favorite.preset.tokyo", 35.6762, 139.6503, 40.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000012")!, "favorite.preset.new_york", 40.7128, -74.0060, 10.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000013")!, "favorite.preset.los_angeles", 34.0522, -118.2437, 71.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000014")!, "favorite.preset.london", 51.5074, -0.1278, 11.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000015")!, "favorite.preset.singapore", 1.3521, 103.8198, 15.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000016")!, "favorite.preset.hong_kong", 22.3193, 114.1694, 10.0),
+        (UUID(uuidString: "10000000-0000-4000-8000-000000000017")!, "favorite.preset.seoul", 37.5665, 126.9780, 38.0),
+    ]
+
+    private func seedingPresetCities(into favorites: [FavoriteLocation]) -> [FavoriteLocation] {
+        guard !defaults.bool(forKey: Keys.presetCitiesSeeded) else { return favorites }
+        defaults.set(true, forKey: Keys.presetCitiesSeeded)
+        var merged = favorites
+        for city in Self.presetCities {
+            let hasNearby = merged.contains { fav in
+                RouteGeometry.distanceMeters(
+                    lat1: fav.latitude, lon1: fav.longitude,
+                    lat2: city.latitude, lon2: city.longitude
+                ) < 30_000.0
+            }
+            guard !hasNearby else { continue }
+            merged.append(FavoriteLocation(
+                id: city.id,
+                name: L10n.tr(city.nameKey),
+                subtitle: L10n.tr("favorite.preset.subtitle"),
+                latitude: city.latitude,
+                longitude: city.longitude,
+                altitude: city.altitude
+            ))
+        }
+        if merged.count != favorites.count {
+            saveFavorites(merged)
+        }
+        return merged
+    }
+
     public func loadFavorites() -> [FavoriteLocation] {
         guard let data = defaults.data(forKey: Keys.favorites),
               let decoded = try? JSONDecoder().decode([FavoriteLocation].self, from: data) else {
-            return [
+            return seedingPresetCities(into: [
                 FavoriteLocation(
                     id: Self.starterAppleParkID,
                     name: "Apple Park",
@@ -551,9 +614,9 @@ public final class CredentialStore {
                     longitude: 121.564468,
                     altitude: 12.0
                 ),
-            ]
+            ])
         }
-        return decoded
+        return seedingPresetCities(into: decoded)
     }
 
     public func saveFavorites(_ favorites: [FavoriteLocation]) {
@@ -614,7 +677,15 @@ public final class CredentialStore {
         }
     }
 
-    // MARK: - Internal Bundled MFi Signer
+    // MARK: - MFi Signer (imported Keychain credentials take precedence over bundled)
+
+    public var hasImportedMFiCredentials: Bool {
+        MFiCredentialKeychain.hasImportedCredentials
+    }
+
+    public func loadMFiSigner() -> RLMFiSigner? {
+        MFiCredentialKeychain.loadSigner() ?? loadBundledMFiSigner()
+    }
 
     public func loadBundledMFiSigner() -> RLMFiSigner? {
         let bundle = Bundle.main

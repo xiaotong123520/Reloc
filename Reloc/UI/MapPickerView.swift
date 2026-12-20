@@ -2715,7 +2715,7 @@ struct MapPickerView: View {
                     isSearching = false
                 }
             }
-            let osmResults = await NominatimSearchClient.search(query: query, region: region, limit: 6)
+            let osmResults = await GlobalPlaceSearch.search(query: query, region: region, limit: 6)
             guard !Task.isCancelled, searchGeneration == gen else { return }
             if !osmResults.isEmpty {
                 searchResults = osmResults
@@ -2887,7 +2887,7 @@ private final class LocationSearchCompleter: NSObject, ObservableObject, MKLocal
     private func runNominatimFallback(query: String, region: MKCoordinateRegion) {
         nominatimFallbackTask?.cancel()
         nominatimFallbackTask = Task { [weak self] in
-            let osmResults = await NominatimSearchClient.search(query: query, region: region, limit: 6)
+            let osmResults = await GlobalPlaceSearch.search(query: query, region: region, limit: 6)
             guard !Task.isCancelled, let self, self.activeQuery == query else { return }
             guard !(self.completerRespondedForActiveQuery && !self.suggestions.isEmpty) else { return }
             if !osmResults.isEmpty {

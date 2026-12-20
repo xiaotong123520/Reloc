@@ -7,6 +7,12 @@ struct ConfigurationView: View {
     @State private var copiedPrefsURL = false
     @State private var showProxyRulesSheet = false
     @State private var sharedFileItem: SharedFileItem?
+    @State private var pendingCertificateData: Data?
+    @State private var showRemoveMFiConfirmation = false
+    @State private var isCheckingForUpdates = false
+    @State private var updateCheckMessage: String?
+    @State private var latestReleaseURL: URL?
+    @State private var showUsageGuide = false
 
     var body: some View {
         NavigationStack {
@@ -87,6 +93,36 @@ struct ConfigurationView: View {
                             Text(L10n.tr("settings.refresh_countdown.title"))
                         } icon: {
                             SettingsIconBadge(systemName: "clock.arrow.circlepath", color: .orange)
+                        }
+                    }
+
+                    Picker(selection: $viewModel.wifiMode) {
+                        ForEach(WiFiMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.wifi_mode.title"))
+                                Text(viewModel.wifiMode.guidance(isDistant: viewModel.isInspectedLocationDistant))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "wifi", color: .blue)
+                        }
+                    }
+
+                    Toggle(isOn: $viewModel.protocolLoggingEnabled) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.protocol_log.title"))
+                                Text(L10n.tr("settings.protocol_log.subtitle"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(systemName: "list.bullet.rectangle", color: .gray)
                         }
                     }
 
@@ -369,6 +405,165 @@ struct ConfigurationView: View {
                 } footer: {
                     Text(L10n.tr("settings.backup.footer"))
                 }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.tr("settings.mfi.status.title"))
+                                Text(mfiStatusText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            SettingsIconBadge(
+                                systemName: "key.fill",
+                                color: (viewModel.hasImportedMFiCredentials || viewModel.hasBundledMFiCredentials)
+                                    ? RelocTheme.emerald : RelocTheme.amber
+                            )
+                        }
+                        Spacer()
+                    }
+
+                    Button {
+                        RelocTheme.hapticLight()
+                        importMFiCredentials()
+                    } label: {
+                        HStack {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("settings.mfi.import.title"))
+                                        .foregroundStyle(.primary)
+                                    Text(L10n.tr("settings.mfi.import.subtitle"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                SettingsIconBadge(systemName: "square.and.arrow.down.on.square", color: RelocTheme.accent)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .tint(.primary)
+
+                    if viewModel.hasImportedMFiCredentials {
+                        Button(role: .destructive) {
+                            showRemoveMFiConfirmation = true
+                        } label: {
+                            Label {
+                                Text(L10n.tr("settings.mfi.remove.title"))
+                            } icon: {
+                                SettingsIconBadge(systemName: "trash", color: RelocTheme.crimson)
+                            }
+                        }
+                    }
+                } header: {
+                    Text(L10n.tr("settings.section.mfi"))
+                } footer: {
+                    Text(L10n.tr("settings.mfi.footer"))
+                }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Label {
+                            Text(L10n.tr("settings.about.version"))
+                        } icon: {
+                            SettingsIconBadge(systemName: "info.circle.fill", color: .gray)
+                        }
+                        Spacer()
+                        Text("\(UpdateChecker.currentVersion) (\(UpdateChecker.currentBuild))")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+
+                    Button {
+                        RelocTheme.hapticLight()
+                        checkForUpdates()
+                    } label: {
+                        HStack {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.tr("settings.update.check.title"))
+                                        .foregroundStyle(.primary)
+                                    if let updateCheckMessage {
+                                        Text(updateCheckMessage)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            } icon: {
+                                SettingsIconBadge(systemName: "arrow.triangle.2.circlepath", color: RelocTheme.accent)
+                            }
+                            Spacer()
+                            if isCheckingForUpdates {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .tint(.primary)
+                    .disabled(isCheckingForUpdates)
+
+                    if let latestReleaseURL {
+                        Button {
+                            openURL(latestReleaseURL)
+                        } label: {
+                            HStack {
+                                Label {
+                                    Text(L10n.tr("settings.update.open_release"))
+                                        .foregroundStyle(.primary)
+                                } icon: {
+                                    SettingsIconBadge(systemName: "arrow.up.forward.app", color: RelocTheme.emerald)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+
+                    Button {
+                        RelocTheme.hapticLight()
+                        showUsageGuide = true
+                    } label: {
+                        HStack {
+                            Label {
+                                Text(L10n.tr("settings.about.guide.title"))
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIconBadge(systemName: "book.fill", color: .indigo)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .tint(.primary)
+
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.tr("settings.about.pip_hint.title"))
+                            Text(L10n.tr("settings.about.pip_hint.subtitle"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        SettingsIconBadge(systemName: "pip.fill", color: .teal)
+                    }
+                } header: {
+                    Text(L10n.tr("settings.section.about"))
+                } footer: {
+                    Text(L10n.tr("settings.about.footer"))
+                }
             }
             .navigationTitle(L10n.tr("settings.title"))
             .navigationBarTitleDisplayMode(.inline)
@@ -378,6 +573,125 @@ struct ConfigurationView: View {
             .sheet(isPresented: $showProxyRulesSheet) {
                 AntiSnapbackRulesSheet()
             }
+            .sheet(isPresented: $showUsageGuide) {
+                UsageGuideView()
+            }
+            .confirmationDialog(
+                L10n.tr("settings.mfi.remove.confirm.title"),
+                isPresented: $showRemoveMFiConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.tr("settings.mfi.remove.title"), role: .destructive) {
+                    viewModel.removeImportedMFiCredentials()
+                }
+                Button(L10n.tr("common.cancel"), role: .cancel) {}
+            } message: {
+                Text(L10n.tr("settings.mfi.remove.confirm.message"))
+            }
         }
+    }
+
+    private var mfiStatusText: String {
+        if viewModel.hasImportedMFiCredentials {
+            return L10n.tr("settings.mfi.status.imported")
+        }
+        if viewModel.hasBundledMFiCredentials {
+            return L10n.tr("settings.mfi.status.bundled")
+        }
+        return L10n.tr("settings.mfi.status.none")
+    }
+
+    /// Two-step import: certificate.p7b first, then identity.pk8.
+    private func importMFiCredentials() {
+        pendingCertificateData = nil
+        RelocDocumentPicker.present(kind: .mfiCredential) { certURL in
+            guard let certData = try? Data(contentsOf: certURL) else {
+                viewModel.alertMessage = L10n.tr("settings.mfi.error.unreadable")
+                return
+            }
+            pendingCertificateData = certData
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                RelocDocumentPicker.present(kind: .mfiCredential) { keyURL in
+                    guard let certData = pendingCertificateData,
+                          let keyData = try? Data(contentsOf: keyURL) else {
+                        viewModel.alertMessage = L10n.tr("settings.mfi.error.unreadable")
+                        pendingCertificateData = nil
+                        return
+                    }
+                    pendingCertificateData = nil
+                    if viewModel.importMFiCredentials(certificateData: certData, privateKeyData: keyData) {
+                        RelocTheme.hapticSuccess()
+                    }
+                }
+            }
+        }
+    }
+
+    private func checkForUpdates() {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        updateCheckMessage = L10n.tr("settings.update.checking")
+        latestReleaseURL = nil
+        Task { @MainActor in
+            let result = await UpdateChecker.checkForUpdates()
+            isCheckingForUpdates = false
+            switch result {
+            case .upToDate(let current, let latest):
+                updateCheckMessage = L10n.format("settings.update.up_to_date", current, latest.version)
+            case .updateAvailable(let current, let latest):
+                updateCheckMessage = L10n.format("settings.update.available", latest.version, current)
+                latestReleaseURL = latest.htmlURL
+                RelocTheme.hapticSuccess()
+            case .noRelease(let current):
+                updateCheckMessage = L10n.format("settings.update.no_release", current)
+            case .failed(let detail):
+                updateCheckMessage = L10n.format("settings.update.failed", detail)
+            }
+        }
+    }
+}
+
+/// In-app usage guide (NepetaDev/Relocate / CatLoc idea: guide entry in About).
+struct UsageGuideView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    guideRow(icon: "mappin.and.ellipse", titleKey: "guide.step1.title", bodyKey: "guide.step1.body")
+                    guideRow(icon: "play.circle.fill", titleKey: "guide.step2.title", bodyKey: "guide.step2.body")
+                    guideRow(icon: "pip.fill", titleKey: "guide.step3.title", bodyKey: "guide.step3.body")
+                    guideRow(icon: "wifi.slash", titleKey: "guide.step4.title", bodyKey: "guide.step4.body")
+                    guideRow(icon: "stop.circle.fill", titleKey: "guide.step5.title", bodyKey: "guide.step5.body")
+                } header: {
+                    Text(L10n.tr("settings.about.guide.title"))
+                } footer: {
+                    Text(L10n.tr("guide.footer"))
+                }
+            }
+            .navigationTitle(L10n.tr("settings.about.guide.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.tr("common.close")) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func guideRow(icon: String, titleKey: String, bodyKey: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.tr(titleKey))
+                    .font(.subheadline.weight(.semibold))
+                Text(L10n.tr(bodyKey))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: {
+            SettingsIconBadge(systemName: icon, color: RelocTheme.accent)
+        }
+        .padding(.vertical, 2)
     }
 }
