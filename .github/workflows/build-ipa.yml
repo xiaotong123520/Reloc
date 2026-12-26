@@ -100,13 +100,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release 1.1.5
+      - name: Publish GitHub Release 1.2.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.5
-          name: Release 1.1.5
+          tag_name: v1.2.0
+          name: Release 1.2.0
           body: |
-            Reloc 1.1.5
+            Reloc 1.2.0
 
             - Unsigned iOS IPA built with GitHub Actions.
             - MFi credential files were injected from repository Actions secrets when configured.
