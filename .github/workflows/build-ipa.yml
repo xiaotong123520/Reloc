@@ -1,5 +1,8 @@
 name: Build unsigned iOS IPA
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
@@ -96,3 +99,19 @@ jobs:
           path: build/Reloc-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release 1.1.5
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.5
+          name: Release 1.1.5
+          body: |
+            Reloc 1.1.5
+
+            - Unsigned iOS IPA built with GitHub Actions.
+            - MFi credential files were injected from repository Actions secrets when configured.
+            - The IPA is unsigned and requires signing/sideloading before installation.
+          files: build/Reloc-unsigned.ipa
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
